@@ -6816,9 +6816,14 @@ static void gfx_step() {
      * just past the end of any registered range, terminate this frame as if
      * G_ENDDL had been encountered. Pop the frame with `ret()` and return —
      * Run's outer loop will pick up the parent frame (or exit if stack is
-     * empty). */
+     * empty).
+     *
+     * The widened copy of a packed display list is a heap vector, so the
+     * allocator can place it right after a registered range. It is a valid
+     * list that always ends in G_ENDDL, not a runaway walk. */
     {
-        if (sDLBoundsCheck && sDLBoundsCheck((uintptr_t)cmd) == kDLBoundsWalkedPast) {
+        if (sDLBoundsCheck && sDLBoundsCheck((uintptr_t)cmd) == kDLBoundsWalkedPast &&
+            !portFindNormalizedDisplayListCommand(cmd, nullptr, nullptr)) {
             static int sCount = 0;
             if (sCount < 10) {
                 sCount++;

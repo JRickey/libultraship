@@ -5439,21 +5439,28 @@ bool gfx_texture_handler_f3d(F3DGfx** cmd0) {
 }
 
 // If SegAddr fell through every resolution path, w1 came back unchanged as a
-// raw value. Low-VA values cannot normally be valid host pointers;
-// dereferencing them in GfxSpVertex SIGSEGVs at fault_addr = resolved_w1.
-// Skip the load and log so the upstream state corruption that seeded the
-// bad pointer remains traceable. Mirrors the SETTIMG guard logic.
+// raw value; dereferencing it in GfxSpVertex SIGSEGVs at fault_addr =
+// resolved_w1. Skip the load and log so the upstream state corruption that
+// seeded the bad pointer remains traceable. Mirrors the SETTIMG guard logic.
+//
+// A value above the N64 segmented range but below 4 GB is ambiguous on a
+// 64-bit host: it can be a stale value, or the real heap (Windows without
+// high-entropy ASLR, the brk heap of a non-PIE Linux binary). Rejecting all
+// of them drops every polygon on those hosts, so only unreadable ones are.
 //
 // Exception: if the address lies inside a loaded PE/ELF module, it's a
 // real `.rodata` Vtx array from a TCC mod whose DLL got loaded at a low
 // preferred base. Those are valid and must NOT be rejected — accepting
 // them lets mods place Vtx tables in static storage instead of having to
 // malloc + memcpy a heap copy at every init.
-static inline bool gfx_vtx_addr_is_unresolved(const void* addr) {
+static inline bool gfx_vtx_addr_is_unresolved(const void* addr, size_t vertexCount) {
     uintptr_t i = (uintptr_t)addr;
 #if UINTPTR_MAX > 0xFFFFFFFFu
     if (i == 0 || i >= 0x100000000ull) {
         return false;
+    }
+    if (i > 0x0FFFFFFFu) {
+        return !gfxPointerHasReadableBytes(addr, vertexCount * sizeof(F3DVtx));
     }
 #else
     if (i > 0x0FFFFFFFu) {
@@ -5472,7 +5479,7 @@ bool gfx_vtx_handler_f3dex2(F3DGfx** cmd0) {
     uint32_t v_dest_end = C0(1, 7);
     const F3DVtx* vertices = (const F3DVtx*)gfx->SegAddr(cmd->words.w1);
 
-    if (gfx_vtx_addr_is_unresolved(vertices)) {
+    if (gfx_vtx_addr_is_unresolved(vertices, n_vertices)) {
         SPDLOG_ERROR("G_VTX(f3dex2) skipped: unresolved addr=0x{:x} n={} dest_end={} (raw w1=0x{:x})",
                      (uintptr_t)vertices, n_vertices, v_dest_end, (uintptr_t)cmd->words.w1);
         return false;
@@ -5492,7 +5499,7 @@ bool gfx_vtx_handler_f3dex(F3DGfx** cmd0) {
     F3DGfx* cmd = *cmd0;
 
     const F3DVtx* vertices = (const F3DVtx*)gfx->SegAddr(cmd->words.w1);
-    if (gfx_vtx_addr_is_unresolved(vertices)) {
+    if (gfx_vtx_addr_is_unresolved(vertices, C0(10, 6))) {
         SPDLOG_ERROR("G_VTX(f3dex) skipped: unresolved addr=0x{:x} n={} dest={} (raw w1=0x{:x})",
                      (uintptr_t)vertices, C0(10, 6), C0(17, 7), (uintptr_t)cmd->words.w1);
         return false;
@@ -5507,7 +5514,7 @@ bool gfx_vtx_handler_f3d(F3DGfx** cmd0) {
     F3DGfx* cmd = *cmd0;
 
     const F3DVtx* vertices = (const F3DVtx*)gfx->SegAddr(cmd->words.w1);
-    if (gfx_vtx_addr_is_unresolved(vertices)) {
+    if (gfx_vtx_addr_is_unresolved(vertices, C0(0, 16) / sizeof(F3DVtx))) {
         SPDLOG_ERROR("G_VTX(f3d) skipped: unresolved addr=0x{:x} n={} dest={} (raw w1=0x{:x})",
                      (uintptr_t)vertices, (C0(0, 16)) / sizeof(F3DVtx), C0(16, 4),
                      (uintptr_t)cmd->words.w1);
@@ -6809,9 +6816,14 @@ static void gfx_step() {
      * just past the end of any registered range, terminate this frame as if
      * G_ENDDL had been encountered. Pop the frame with `ret()` and return —
      * Run's outer loop will pick up the parent frame (or exit if stack is
-     * empty). */
+     * empty).
+     *
+     * The widened copy of a packed display list is a heap vector, so the
+     * allocator can place it right after a registered range. It is a valid
+     * list that always ends in G_ENDDL, not a runaway walk. */
     {
-        if (sDLBoundsCheck && sDLBoundsCheck((uintptr_t)cmd) == kDLBoundsWalkedPast) {
+        if (sDLBoundsCheck && sDLBoundsCheck((uintptr_t)cmd) == kDLBoundsWalkedPast &&
+            !portFindNormalizedDisplayListCommand(cmd, nullptr, nullptr)) {
             static int sCount = 0;
             if (sCount < 10) {
                 sCount++;

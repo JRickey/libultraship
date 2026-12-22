@@ -35,8 +35,13 @@ void Audio::InitAudioPlayer() {
 
     if (mAudioPlayer && !mAudioPlayer->Init()) {
         // Failed to initialize system audio player.
-        // Fallback to Null if the native system player does not work.
-        SetCurrentAudioBackend(AudioBackend::NUL);
+        // Fallback to Null for this session only. Saving it to the config would
+        // keep every later launch silent, because the real backend is never
+        // tried again.
+        SPDLOG_ERROR("Audio backend failed to initialize, playing without sound until the next launch");
+        mAudioBackend = AudioBackend::NUL;
+        mAudioPlayer = std::make_shared<NullAudioPlayer>(this->mAudioSettings);
+        mAudioPlayer->Init();
     }
 }
 
